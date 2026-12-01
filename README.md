@@ -1,20 +1,30 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Busca municipios
 
-# Run and deploy your AI Studio app
+Juego de geografía: sitúa 5 municipios de España en el mapa; gana quien tenga menor distancia media.
 
-This contains everything you need to run your app locally.
+## Ejecutar en local
 
-View your app in AI Studio: https://ai.studio/apps/0b0120bc-e53e-405f-b378-c2c18741bb43
+```
+npm install
+cp .env.example .env.local   # y rellena las variables
+npm run dev
+```
 
-## Run Locally 
+## Variables de entorno
 
-**Prerequisites:**  Node.js
+| Variable | Para qué |
+|---|---|
+| `VITE_CARTO_API_KEY` | Clave de CARTO Basemaps (gratis, sin cuenta: https://carto.com/basemaps/apikey/). Sin ella se usa una capa base de Esri que no necesita clave. |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Login y ranking. Sin ellas el juego funciona, pero no guarda puntuaciones. |
 
+En Vercel, añádelas en *Settings → Environment Variables* y vuelve a desplegar (se inyectan en la compilación).
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## Privacidad del ranking
+
+La app ya no pide la IP desde el navegador ni la muestra. Si quieres guardarla, hazlo en servidor:
+
+```sql
+alter table hiscores alter column ip set default inet_client_addr();
+```
+
+Y restringe la lectura pública a las columnas necesarias (ver el esquema comentado en `src/lib/supabase.ts`).

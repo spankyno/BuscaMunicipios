@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { MapPin, RefreshCw, Info, Navigation2, Trophy, User, LogOut, X, ShieldCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { MapContainer, TileLayer, GeoJSON, CircleMarker, Polyline, useMapEvents } from 'react-leaflet';
@@ -7,6 +7,7 @@ import 'leaflet/dist/leaflet.css';
 import Cookies from 'js-cookie';
 import { supabase } from './lib/supabase';
 import { FALLBACK_PROVINCES, FALLBACK_MUNICIPALITIES } from './data/fallbackData';
+import { TILE_CONFIG } from './lib/tiles';
 
 // Fix Leaflet default icon issue
 // @ts-ignore
@@ -40,16 +41,65 @@ type GameStatus = 'idle' | 'playing' | 'finished';
 interface ProvinceFeature extends GeoJSON.Feature<GeoJSON.Geometry, any> {}
 
 const CONFIG = {
-  // Local paths (trying multiple variations)
-  PROVINCES_LOCAL: ['/data/provinces.json', './data/provinces.json', 'data/provinces.json'],
-  MUNICIPIOS_LOCAL: ['/data/municipalities.json', './data/municipalities.json', 'data/municipalities.json'],
-  // Remote fallbacks - Using more reliable sources
-  PROVINCES: 'https://raw.githubusercontent.com/codeforgermany/click_that_hood/master/public/data/spain-provinces.geojson',
-  PROVINCES_FALLBACK: 'https://cdn.jsdelivr.net/gh/deldar182/geojson-spain@master/provincias.json',
-  MUNICIPIOS: 'https://raw.githubusercontent.com/draco-at-git/municipios-espanoles/master/municipios.json',
-  MUNICIPIOS_FALLBACK: 'https://cdn.jsdelivr.net/gh/frontid/municipios-espanoles@master/municipios.json',
+  PROVINCES_LOCAL: '/data/provinces.json',
+  MUNICIPIOS_LOCAL: '/data/municipalities.json',
 };
 
+const MAX_ROUNDS = 5;
+const NEXT_ROUND_DELAY_MS = 1500;
+
+async function fetchJson(url: string) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} en ${url}`);
+  return res.json();
+}
+
+/** Oculta la parte local del email: "juan.perez@gmail.com" -> "ju***@gmail.com" */
+function maskEmail(value?: string | null) {
+  if (!value) return 'Anónimo';
+  const at = value.indexOf('@');
+  if (at < 0) return 'Anónimo'; // antiguas filas que guardaron la IP en "mail"
+  return `${value.slice(0, Math.min(2, at))}***${value.slice(at)}`;
+}
+
+function normalizeMunicipalities(raw: any): Municipality[] {
+  const list: any[] = Array.isArray(raw)
+    ? raw
+    : raw?.features || raw?.municipios || raw?.data || [];
+  return list
+    .map((m: any): Municipality => {
+      if (m?.geometry && m?.properties) {
+        const p = m.properties;
+        const [lon, lat] = m.geometry.coordinates || [NaN, NaN];
+        return {
+          nombre: p.ETIQUETA || p.nombre || p.municipio || p.name || 'Desconocido',
+          provincia: p.provincia || p.province || '',
+          latitud: Number(lat),
+          longitud: Number(lon),
+          poblacion: Number(p.POBLACION ?? p.poblacion ?? p.pop ?? p.population ?? 0) || 0,
+        };
+      }
+      return {
+        nombre: m.nombre || m.municipio || m.name || m.ETIQUETA || 'Desconocido',
+        provincia: m.provincia || m.province || '',
+        latitud: Number(m.latitud ?? m.lat ?? m.latitude),
+        longitud: Number(m.longitud ?? m.lon ?? m.lng ?? m.longitude),
+        poblacion: Number(m.poblacion ?? m.pop ?? m.population ?? m.POBLACION ?? 0) || 0,
+      };
+    })
+    .filter((m) => Number.isFinite(m.latitud) && Number.isFinite(m.longitud) && (m.latitud !== 0 || m.longitud !== 0));
+}
+
+/** Componente fuera de App para que no se remonte en cada render. */
+function MapEvents({ onMapClick }: { onMapClick: (lat: number, lon: number) => void }) {
+  useMapEvents({
+    // Leaflet no emite "click" tras arrastrar, así que mover el mapa no marca respuesta.
+    click(e) {
+      onMapClick(e.latlng.lat, e.latlng.lng);
+    },
+  });
+  return null;
+}
 
 // Haversine formula to calculate distance between two points in km
 function calculateDistance(lat1: number, lon1: number, lat2: number, lon2: number) {
@@ -93,99 +143,33 @@ export default function App() {
   const [authPassword, setAuthPassword] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [dataStatus, setDataStatus] = useState<{
-    provinces: 'loading' | 'ok' | 'error' | 'fallback';
-    municipalities: 'loading' | 'ok' | 'error' | 'fallback';
-    details: string[];
-  }>({
-    provinces: 'loading',
-    municipalities: 'loading',
-    details: []
-  });
+  const [usingFallback, setUsingFallback] = useState(false);
+  const [hiScoreLevel, setHiScoreLevel] = useState<Difficulty>(3);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const usedRef = useRef<Set<string>>(new Set());
 
-  const MAX_ROUNDS = 5;
-
-  const addDetail = (msg: string) => {
-    setDataStatus(prev => ({ ...prev, details: [...prev.details, msg] }));
-  };
-
-  // Helper to fetch with multiple fallbacks, proxies and retries
-  const fetchWithProxy = async (url: string, retries = 0) => {
-    const attempt = async (targetUrl: string): Promise<any> => {
-      addDetail(`🔍 Solicitando: ${targetUrl}`);
-      try {
-        const response = await fetch(targetUrl);
-        if (response.ok) {
-          const data = await response.json();
-          addDetail(`✅ Recibido: ${targetUrl}`);
-          return data;
-        }
-        addDetail(`❌ Error HTTP ${response.status}: ${targetUrl}`);
-      } catch (e) {
-        addDetail(`❌ Error de red: ${targetUrl}`);
-      }
-
-      // Proxy as second attempt for remote URLs
-      if (targetUrl.startsWith('http')) {
-        try {
-          addDetail(`🌐 Intentando vía proxy: ${targetUrl}`);
-          const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`;
-          const response = await fetch(proxyUrl);
-          if (response.ok) {
-            const data = await response.json();
-            if (data.contents) {
-              addDetail(`✅ Recibido vía proxy: ${targetUrl}`);
-              return JSON.parse(data.contents);
-            }
-          }
-        } catch (e) {
-          addDetail(`❌ Proxy fallido para ${targetUrl}`);
-        }
-      }
-      
-      throw new Error(`Failed to fetch ${targetUrl}`);
-    };
-
-    for (let i = 0; i <= retries; i++) {
-      try {
-        return await attempt(url);
-      } catch (err) {
-        if (i === retries) throw err;
-        await new Promise(resolve => setTimeout(resolve, 500 * (i + 1)));
-      }
-    }
-  };
-
-  const containerRef = useRef<HTMLDivElement>(null);
-
+  // ---------- Sesión, cookies y límite diario ----------
   useEffect(() => {
     let sub: { unsubscribe: () => void } | null = null;
 
-    // Auth listener
     if (supabase) {
       supabase.auth.getSession().then(({ data: { session } }) => {
         setUser(session?.user ?? null);
       });
-
       const { data } = supabase.auth.onAuthStateChange((_event, session) => {
         setUser(session?.user ?? null);
       });
       sub = data.subscription;
     }
 
-    // Cookie consent
-    const consent = Cookies.get('cookie_consent');
-    if (!consent) {
-      setShowCookieConsent(true);
-    }
+    if (!Cookies.get('cookie_consent')) setShowCookieConsent(true);
 
-    // Game limit tracking
     const today = new Date().toISOString().split('T')[0];
-    const games = parseInt(Cookies.get(`games_${today}`) || '0');
-    setGamesToday(games);
+    setGamesToday(parseInt(Cookies.get(`games_${today}`) || '0', 10));
 
     return () => {
-      if (sub) sub.unsubscribe();
+      sub?.unsubscribe();
+      if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, []);
 
@@ -196,93 +180,40 @@ export default function App() {
     Cookies.set(`games_${today}`, newCount.toString(), { expires: 1 });
   };
 
-  const fetchHiScores = async () => {
-    if (!supabase) {
-      console.warn('Supabase not configured');
-      return;
-    }
+  // ---------- Hi-scores ----------
+  const fetchHiScores = async (level: Difficulty = hiScoreLevel) => {
+    if (!supabase) return;
     const { data, error } = await supabase
       .from('hiscores')
-      .select('*')
-      .order('puntos', { ascending: true }) // Lower average distance is better
+      .select('fecha_hora, mail, nivel, puntos') // sin IP: no hace falta mostrarla
+      .eq('nivel', level) // cada nivel tiene su propio ranking
+      .order('puntos', { ascending: true }) // menor distancia media = mejor
       .limit(50);
-    
-    if (!error && data) {
-      setHiScoresData(data);
-    }
+    if (!error && data) setHiScoresData(data);
   };
 
   const saveHiScore = async (averageDistance: number) => {
     if (!supabase) {
-      console.warn('Supabase not configured');
       setSaveError('Supabase no configurado. Las puntuaciones no se guardarán.');
       return;
     }
-    
     setIsSavingScore(true);
     setSaveError(null);
-    
     try {
-      // Get IP with multiple fallbacks
-      let ip: string | null = null;
-      const providers = [
-        'https://api.ipify.org?format=json',
-        'https://api64.ipify.org?format=json',
-        'https://ipapi.co/json/',
-        'https://api.db-ip.com/v2/free/self'
-      ];
-
-      for (const url of providers) {
-        try {
-          const res = await fetch(url, { mode: 'cors' });
-          if (res.ok) {
-            if (url.endsWith('json') || url.includes('self') || url.includes('json')) {
-              const data = await res.json();
-              ip = data.ip || data.ipAddress || data.address;
-            } else {
-              ip = await res.text();
-            }
-            if (ip && ip.trim()) {
-              ip = ip.trim();
-              break;
-            }
-          }
-        } catch (e) {
-          console.warn(`Failed to fetch IP from ${url}:`, e);
-        }
-      }
-
-      // Last resort: plain text ipify
-      if (!ip) {
-        try {
-          const res = await fetch('https://api.ipify.org', { mode: 'cors' });
-          if (res.ok) {
-            const text = await res.text();
-            if (text && text.trim()) ip = text.trim();
-          }
-        } catch (e) {
-          console.warn('Final IP fetch attempt failed:', e);
-        }
-      }
-
+      // No se consulta la IP desde el navegador (servicios de terceros, lento y problema de
+      // privacidad). Si la quieres, añade un valor por defecto en la tabla (ver README).
       const { error } = await supabase.from('hiscores').insert({
-        fecha_hora: new Date().toISOString(),
-        ip: ip,
-        mail: user ? (user.email || 'Usuario sin email') : (ip || 'Anónimo'),
+        mail: user?.email || 'Anónimo',
         user_id: user?.id || null,
         nivel: difficulty,
-        puntos: Math.round(averageDistance)
+        puntos: Math.round(averageDistance),
       });
-
       if (error) {
-        console.error('Error saving hi-score:', error);
         setSaveError(`Error al guardar: ${error.message}`);
       } else {
-        console.log('Hi-score saved successfully');
-        fetchHiScores();
+        fetchHiScores(difficulty);
       }
     } catch (err: any) {
-      console.error('Unexpected error saving score:', err);
       setSaveError(`Error inesperado: ${err.message || 'Desconocido'}`);
     } finally {
       setIsSavingScore(false);
@@ -295,7 +226,7 @@ export default function App() {
     setAuthError(null);
 
     if (!supabase) {
-      setAuthError('Error de configuración: Las variables VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY no están definidas en el entorno. Asegúrate de que tengan el prefijo VITE_ en Vercel.');
+      setAuthError('Error de configuración: faltan VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY en el entorno (con prefijo VITE_ en Vercel).');
       setAuthLoading(false);
       return;
     }
@@ -305,17 +236,12 @@ export default function App() {
         const { error } = await supabase.auth.signUp({
           email: authEmail,
           password: authPassword,
-          options: {
-            emailRedirectTo: window.location.origin,
-          },
+          options: { emailRedirectTo: window.location.origin },
         });
         if (error) throw error;
-        alert('Registro completado. Por favor, verifica tu email (revisa también la carpeta de Spam).');
+        alert('Registro completado. Verifica tu email (revisa también Spam).');
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: authEmail,
-          password: authPassword,
-        });
+        const { error } = await supabase.auth.signInWithPassword({ email: authEmail, password: authPassword });
         if (error) throw error;
       }
       setShowAuthModal(false);
@@ -327,221 +253,96 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
+    if (supabase) await supabase.auth.signOut();
   };
 
+  // ---------- Carga de datos (en paralelo, solo archivos locales) ----------
   useEffect(() => {
-    const fetchData = async () => {
-      setLoading(true);
-      setError(null);
-      addDetail("Iniciando carga de datos...");
-      try {
-        let provData;
-        let provSource: 'ok' | 'fallback' = 'fallback';
-        
-        // Try local paths first
-        const localProvPaths = ['/data/provinces.json', 'data/provinces.json', './data/provinces.json'];
-        for (const path of localProvPaths) {
-          try {
-            addDetail(`Probando ruta local provincias: ${path}`);
-            const response = await fetch(path);
-            if (response.ok) {
-              provData = await response.json();
-              addDetail(`✅ Provincias cargadas desde: ${path}`);
-              provSource = 'ok';
-              break;
-            }
-          } catch (e) {
-            addDetail(`❌ Falló ruta local: ${path}`);
-          }
-        }
+    let cancelled = false;
 
-        // If local failed, try remote
-        if (!provData) {
-          try {
-            addDetail(`Probando ruta remota provincias: ${CONFIG.PROVINCES}`);
-            provData = await fetchWithProxy(CONFIG.PROVINCES);
-            provSource = 'ok';
-          } catch {
-            try {
-              addDetail(`Probando ruta remota fallback provincias: ${CONFIG.PROVINCES_FALLBACK}`);
-              provData = await fetchWithProxy(CONFIG.PROVINCES_FALLBACK);
-              provSource = 'ok';
-            } catch {
-              addDetail(`⚠️ Usando datos de provincias de emergencia (hardcoded)`);
-              provData = FALLBACK_PROVINCES;
-              provSource = 'fallback';
-            }
-          }
-        }
-        
-        let features: any[] = [];
-        if (provData) {
-          if (Array.isArray(provData.features)) {
-            features = provData.features;
-          } else if (Array.isArray(provData)) {
-            features = provData;
-          } else if (provData.type === 'FeatureCollection' && Array.isArray(provData.features)) {
-            features = provData.features;
-          }
-        }
-        
-        if (features.length === 0) {
-          addDetail("⚠️ No se encontraron provincias, usando fallback");
-          features = FALLBACK_PROVINCES.features;
-          provSource = 'fallback';
-        }
+    (async () => {
+      const [provRes, muniRes] = await Promise.allSettled([
+        fetchJson(CONFIG.PROVINCES_LOCAL),
+        fetchJson(CONFIG.MUNICIPIOS_LOCAL),
+      ]);
+      if (cancelled) return;
 
-        // Filter out features with invalid geometry to prevent Leaflet crashes
-        const validFeatures = features.filter(f => f && f.geometry && (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'));
-        
-        addDetail(`✅ ${validFeatures.length} provincias válidas cargadas`);
-        setProvinces(validFeatures);
-        setDataStatus(prev => ({ ...prev, provinces: provSource }));
+      let features: any[] = provRes.status === 'fulfilled' ? provRes.value?.features ?? [] : [];
+      features = features.filter(
+        (f) => f?.geometry && (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'),
+      );
+      const provFallback = features.length === 0;
+      if (provFallback) features = FALLBACK_PROVINCES.features as any[];
 
-        let muniData;
-        let muniSource: 'ok' | 'fallback' = 'fallback';
-        
-        // Try local paths first
-        const localMuniPaths = ['/data/municipalities.json', 'data/municipalities.json', './data/municipalities.json'];
-        for (const path of localMuniPaths) {
-          try {
-            addDetail(`Probando ruta local municipios: ${path}`);
-            const response = await fetch(path);
-            if (response.ok) {
-              muniData = await response.json();
-              addDetail(`✅ Municipios cargados desde: ${path}`);
-              muniSource = 'ok';
-              break;
-            }
-          } catch (e) {
-            addDetail(`❌ Falló ruta local: ${path}`);
-          }
-        }
+      let muni = muniRes.status === 'fulfilled' ? normalizeMunicipalities(muniRes.value) : [];
+      const muniFallback = muni.length === 0;
+      if (muniFallback) muni = FALLBACK_MUNICIPALITIES;
 
-        if (!muniData) {
-          try {
-            addDetail(`Probando ruta remota municipios: ${CONFIG.MUNICIPIOS}`);
-            muniData = await fetchWithProxy(CONFIG.MUNICIPIOS);
-            muniSource = 'ok';
-          } catch {
-            try {
-              addDetail(`Probando ruta remota fallback municipios: ${CONFIG.MUNICIPIOS_FALLBACK}`);
-              muniData = await fetchWithProxy(CONFIG.MUNICIPIOS_FALLBACK);
-              muniSource = 'ok';
-            } catch {
-              addDetail(`⚠️ Usando datos de municipios de emergencia (hardcoded)`);
-              muniData = FALLBACK_MUNICIPALITIES;
-              muniSource = 'fallback';
-            }
-          }
-        }
-
-        setDataStatus(prev => ({ ...prev, municipalities: muniSource }));
-
-        // Normalize data
-        let rawMuni: any[] = [];
-        if (Array.isArray(muniData)) {
-          rawMuni = muniData;
-        } else if (muniData && typeof muniData === 'object') {
-          rawMuni = muniData.features || muniData.municipios || muniData.data || Object.values(muniData).find(v => Array.isArray(v)) || [];
-        }
-        
-        if (rawMuni.length === 0) {
-          addDetail("⚠️ Lista de municipios vacía, usando fallback");
-          rawMuni = FALLBACK_MUNICIPALITIES;
-        }
-
-        const normalizedMuni = rawMuni.map((m: any) => {
-          // GeoJSON Feature
-          if (m.type === 'Feature' || (m.properties && m.geometry)) {
-            const props = m.properties || {};
-            const geom = m.geometry || {};
-            const coords = geom.coordinates || [0, 0];
-            return {
-              nombre: props.ETIQUETA || props.nombre || props.municipio || props.name || "Desconocido",
-              provincia: props.provincia || props.province || "Desconocida",
-              latitud: parseFloat(coords[1] || 0),
-              longitud: parseFloat(coords[0] || 0),
-              poblacion: parseInt(props.POBLACION || props.poblacion || props.pop || props.population || 0)
-            };
-          }
-          // Plain object
-          return {
-            nombre: m.nombre || m.municipio || m.name || m.ETIQUETA || "Desconocido",
-            provincia: m.provincia || m.province || "Desconocida",
-            latitud: parseFloat(m.latitud || m.lat || m.latitude || 0),
-            longitud: parseFloat(m.longitud || m.lon || m.lng || m.longitude || 0),
-            poblacion: parseInt(m.poblacion || m.pop || m.population || m.POBLACION || 0)
-          };
-        }).filter((m: any) => !isNaN(m.latitud) && !isNaN(m.longitud) && (m.latitud !== 0 || m.longitud !== 0));
-
-        if (normalizedMuni.length === 0) {
-          addDetail("⚠️ No se pudieron procesar los municipios, usando fallback");
-          setMunicipalities(FALLBACK_MUNICIPALITIES);
-        } else {
-          addDetail(`✅ ${normalizedMuni.length} municipios listos`);
-          setMunicipalities(normalizedMuni);
-        }
-        
-        setLoading(false);
-      } catch (err: any) {
-        console.error("Error loading map data:", err);
-        setError(err.message || "Error desconocido al cargar los datos");
-        setLoading(false);
+      if (provFallback || muniFallback) {
+        console.warn('Datos locales no disponibles; usando datos de emergencia.', { provRes, muniRes });
       }
-    };
+      setProvinces(features);
+      setMunicipalities(muni);
+      setUsingFallback(provFallback || muniFallback);
+      setLoading(false);
+    })().catch((err) => {
+      if (cancelled) return;
+      console.error('Error loading map data:', err);
+      setError(err?.message || 'Error desconocido al cargar los datos');
+      setLoading(false);
+    });
 
-    fetchData();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  useEffect(() => {
-    if (gameStatus === 'playing' && municipalities.length > 0 && !targetMunicipality) {
-      const config = DIFFICULTY_CONFIG[difficulty];
-      const filtered = municipalities.filter((m: Municipality) => 
-        m.poblacion >= config.min
-      );
-      const randomMuni = filtered[Math.floor(Math.random() * filtered.length)] || municipalities[0];
-      setTargetMunicipality(randomMuni);
-    }
-  }, [municipalities, difficulty, targetMunicipality, gameStatus]);
+  // ---------- Lógica de juego ----------
+  const pickMunicipality = useCallback((): Municipality | null => {
+    const { min } = DIFFICULTY_CONFIG[difficulty];
+    let pool = municipalities.filter((m) => m.poblacion >= min);
+    if (pool.length === 0) pool = municipalities;
+    // Evita repetir municipio dentro de la misma partida
+    const fresh = pool.filter((m) => !usedRef.current.has(m.nombre));
+    const list = fresh.length > 0 ? fresh : pool;
+    const pick = list[Math.floor(Math.random() * list.length)] ?? null;
+    if (pick) usedRef.current.add(pick.nombre);
+    return pick;
+  }, [municipalities, difficulty]);
 
+  const nextRound = useCallback(() => {
+    setTargetMunicipality(pickMunicipality());
+    setUserClick(null);
+    setDistance(null);
+  }, [pickMunicipality]);
+
+  const clearTimer = () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
 
   const handleMapClick = (lat: number, lon: number) => {
     if (gameStatus !== 'playing' || !targetMunicipality || distance !== null) return;
 
     const dist = calculateDistance(lat, lon, targetMunicipality.latitud, targetMunicipality.longitud);
+    const newResults = [...roundResults, dist];
     setUserClick({ lat, lon });
     setDistance(dist);
-    
-    // Record result
-    const newResults = [...roundResults, dist];
     setRoundResults(newResults);
 
-    // Auto-advance after a delay
-    setTimeout(() => {
-      if (currentRound + 1 < MAX_ROUNDS) {
-        setCurrentRound(prev => prev + 1);
+    clearTimer();
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      if (newResults.length < MAX_ROUNDS) {
+        setCurrentRound(newResults.length);
         nextRound();
       } else {
         setGameStatus('finished');
-        const avg = (newResults.reduce((a, b) => a + b, 0) / newResults.length);
-        saveHiScore(avg);
+        saveHiScore(newResults.reduce((a, b) => a + b, 0) / newResults.length);
       }
-    }, 1500);
-  };
-
-  const nextRound = () => {
-    const config = DIFFICULTY_CONFIG[difficulty];
-    const filtered = municipalities.filter((m: Municipality) => 
-      m.poblacion >= config.min
-    );
-    const randomMuni = filtered[Math.floor(Math.random() * filtered.length)] || municipalities[0];
-    setTargetMunicipality(randomMuni);
-    setUserClick(null);
-    setDistance(null);
+    }, NEXT_ROUND_DELAY_MS);
   };
 
   const startGame = () => {
@@ -550,113 +351,19 @@ export default function App() {
       setAuthError('Has alcanzado el límite de 5 partidas diarias. Regístrate para seguir jugando.');
       return;
     }
+    clearTimer();
+    usedRef.current = new Set();
     incrementGameCount();
+    setSaveError(null);
     setGameStatus('playing');
     setCurrentRound(0);
     setRoundResults([]);
     nextRound();
   };
 
-  function MapEvents() {
-    const map = useMapEvents({
-      click(e) {
-        // Only trigger if it's a left click (button 0)
-        // Leaflet's click event doesn't always expose the original event's button easily
-        // but standard click is usually left click.
-        handleMapClick(e.latlng.lat, e.latlng.lng);
-      },
-      contextmenu(e) {
-        // Right click - Leaflet handles contextmenu
-        // We don't need to do anything special here if we want default context menu,
-        // but the user wants right-click to pan.
-        // To do that, we need to enable dragging ONLY when right button is down.
-      }
-    });
-
-    useEffect(() => {
-      if (!map) return;
-
-      // Custom right-click pan implementation
-      let isRightDragging = false;
-      let lastPos: L.Point | null = null;
-
-      const onMouseDown = (e: MouseEvent) => {
-        if (e.button === 2) { // Right click
-          isRightDragging = true;
-          lastPos = map.mouseEventToContainerPoint(e);
-          map.dragging.disable(); // Disable default dragging (which is left click)
-          e.preventDefault();
-        }
-      };
-
-      const onMouseMove = (e: MouseEvent) => {
-        if (isRightDragging && lastPos) {
-          const currentPos = map.mouseEventToContainerPoint(e);
-          const deltaX = lastPos.x - currentPos.x;
-          const deltaY = lastPos.y - currentPos.y;
-          map.panBy([deltaX, deltaY], { animate: false });
-          lastPos = currentPos;
-        }
-      };
-
-      const onMouseUp = (e: MouseEvent) => {
-        if (e.button === 2) {
-          isRightDragging = false;
-          lastPos = null;
-        }
-      };
-
-      const container = map.getContainer();
-      container.addEventListener('mousedown', onMouseDown);
-      window.addEventListener('mousemove', onMouseMove);
-      window.addEventListener('mouseup', onMouseUp);
-      container.addEventListener('contextmenu', (e) => e.preventDefault());
-
-      return () => {
-        container.removeEventListener('mousedown', onMouseDown);
-        window.removeEventListener('mousemove', onMouseMove);
-        window.removeEventListener('mouseup', onMouseUp);
-        container.removeEventListener('contextmenu', (e) => e.preventDefault());
-      };
-    }, [map]);
-
-    return null;
-  }
-
-  const provinceStyle = {
-    fillColor: '#fef3c7',
-    weight: 1,
-    opacity: 1,
-    color: '#334155',
-    fillOpacity: 0.95
-  };
-
-  const onEachProvince = (feature: any, layer: any) => {
-    layer.on({
-      mouseover: (e: any) => {
-        const l = e.target;
-        l.setStyle({
-          fillOpacity: 1.0,
-          fillColor: '#fde68a'
-        });
-      },
-      mouseout: (e: any) => {
-        const l = e.target;
-        l.setStyle({
-          fillOpacity: 0.95,
-          fillColor: '#fef3c7'
-        });
-      }
-    });
-  };
-
-  const geoJsonData = useMemo(() => ({
-    type: 'FeatureCollection' as const,
-    features: provinces
-  }), [provinces]);
-
   const resetGame = (newDifficulty?: Difficulty) => {
-    const diff = newDifficulty || difficulty;
+    clearTimer(); // evita que un temporizador pendiente reviva una partida cancelada
+    usedRef.current = new Set();
     if (newDifficulty) setDifficulty(newDifficulty);
     setGameStatus('idle');
     setRoundResults([]);
@@ -666,20 +373,26 @@ export default function App() {
     setDistance(null);
   };
 
+  const provinceStyle = { fillColor: '#fef3c7', weight: 1, opacity: 1, color: '#334155', fillOpacity: 0.95 };
+
+  const onEachProvince = (_feature: any, layer: any) => {
+    layer.on({
+      mouseover: (e: any) => e.target.setStyle({ fillOpacity: 1, fillColor: '#fde68a' }),
+      mouseout: (e: any) => e.target.setStyle(provinceStyle),
+    });
+  };
+
+  const geoJsonData = useMemo(() => ({
+    type: 'FeatureCollection' as const,
+    features: provinces
+  }), [provinces]);
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-screen bg-stone-50">
         <div className="flex flex-col items-center gap-4">
           <RefreshCw className="w-8 h-8 animate-spin text-stone-400" />
           <p className="text-stone-500 font-medium">Cargando datos geográficos...</p>
-          <div className="mt-8 bg-white/80 p-4 rounded-lg shadow border border-stone-200 max-w-xs text-[10px] font-mono overflow-auto max-h-48">
-            <h3 className="font-bold mb-2 border-b pb-1">Log de carga:</h3>
-            <div className="space-y-1">
-              {Array.isArray(dataStatus.details) && dataStatus.details.map((d, i) => (
-                <div key={i} className="border-l-2 border-blue-500 pl-2">{d}</div>
-              ))}
-            </div>
-          </div>
         </div>
       </div>
     );
@@ -742,7 +455,8 @@ export default function App() {
 
           <button 
             onClick={() => {
-              fetchHiScores();
+              setHiScoreLevel(difficulty);
+              fetchHiScores(difficulty);
               setShowHiScores(true);
             }}
             className="flex items-center gap-2 px-4 py-2 bg-amber-100 text-amber-700 rounded-xl font-bold text-xs hover:bg-amber-200 transition-colors"
@@ -777,7 +491,7 @@ export default function App() {
             >
               <span className="text-stone-400 text-xs font-bold uppercase tracking-widest">Ronda {currentRound + 1}/5:</span>
               <span className="text-lg font-bold">{targetMunicipality.nombre}</span>
-              <span className="text-stone-400 text-sm">({targetMunicipality.provincia})</span>
+              {targetMunicipality.provincia && <span className="text-stone-400 text-sm">({targetMunicipality.provincia})</span>}
             </motion.div>
           )}
 
@@ -870,12 +584,15 @@ export default function App() {
             center={[40.416775, -3.703790]}
             zoom={6}
             className="w-full h-full cursor-crosshair"
-            attributionControl={false}
-            dragging={false} // We handle right-click dragging manually
+            minZoom={5}
+            maxZoom={TILE_CONFIG.maxZoom}
             doubleClickZoom={false}
           >
             <TileLayer
-              url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
+              url={TILE_CONFIG.url}
+              attribution={TILE_CONFIG.attribution}
+              {...(TILE_CONFIG.subdomains ? { subdomains: TILE_CONFIG.subdomains } : {})}
+              maxZoom={TILE_CONFIG.maxZoom}
             />
             
             {provinces.length > 0 && (
@@ -887,7 +604,7 @@ export default function App() {
               />
             )}
 
-            <MapEvents />
+            <MapEvents onMapClick={handleMapClick} />
 
             {/* Target and User markers as small dots */}
             {userClick && (
@@ -955,10 +672,11 @@ export default function App() {
             <span>Provincias: {provinces.length}</span>
             <span>Municipios: {municipalities.length}</span>
             {!user && <span className="text-amber-500">Partidas hoy: {gamesToday}/5</span>}
+            {usingFallback && <span className="text-rose-500">Datos de emergencia (no se pudieron cargar los GeoJSON)</span>}
           </div>
           <div className="flex gap-4 items-center">
             <span className="flex items-center gap-1"><div className="w-2 h-2 rounded-full bg-emerald-500" /> Click: Marcar</span>
-            <span className="flex items-center gap-1"><div className="w-2 h-2 rounded-full bg-blue-500" /> Click Derecho: Mover</span>
+            <span className="flex items-center gap-1"><div className="w-2 h-2 rounded-full bg-blue-500" /> Arrastrar: Mover</span>
           </div>
         </div>
         <div className="flex flex-col md:flex-row items-center justify-between pt-1 border-t border-stone-50 gap-2">
@@ -1028,7 +746,7 @@ export default function App() {
                   </div>
                   <div>
                     <h2 className="text-2xl font-black text-stone-900 tracking-tight">Mejores Puntuaciones</h2>
-                    <p className="text-xs text-stone-500 font-bold uppercase tracking-widest">Top 50 - Menor distancia media</p>
+                    <p className="text-xs text-stone-500 font-bold uppercase tracking-widest">Top 50 · {DIFFICULTY_CONFIG[hiScoreLevel].label} · menor distancia media</p>
                   </div>
                 </div>
                 <button onClick={() => setShowHiScores(false)} className="p-2 hover:bg-stone-200 rounded-full transition-colors">
@@ -1036,12 +754,24 @@ export default function App() {
                 </button>
               </div>
               
+              <div className="flex gap-1 px-8 pt-4">
+                {(Object.keys(DIFFICULTY_CONFIG).map(Number) as Difficulty[]).map((d) => (
+                  <button
+                    key={d}
+                    onClick={() => { setHiScoreLevel(d); fetchHiScores(d); }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${hiScoreLevel === d ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-500 hover:text-stone-800'}`}
+                  >
+                    {DIFFICULTY_CONFIG[d].label}
+                  </button>
+                ))}
+              </div>
+
               <div className="flex-1 overflow-auto p-8">
                 <table className="w-full text-left">
                   <thead>
                     <tr className="text-[10px] font-bold text-stone-400 uppercase tracking-widest border-b border-stone-100">
                       <th className="pb-4 pl-4">Pos</th>
-                      <th className="pb-4">Usuario / IP</th>
+                      <th className="pb-4">Usuario</th>
                       <th className="pb-4">Fecha</th>
                       <th className="pb-4">Nivel</th>
                       <th className="pb-4 text-right pr-4">Puntos (km)</th>
@@ -1052,8 +782,7 @@ export default function App() {
                       <tr key={i} className="hover:bg-stone-50 transition-colors">
                         <td className="py-4 pl-4 font-black text-stone-300">#{i + 1}</td>
                         <td className="py-4">
-                          <div className="text-sm font-bold text-stone-900">{score.mail || 'Anónimo'}</div>
-                          <div className="text-[10px] text-stone-400 font-mono">{score.ip}</div>
+                          <div className="text-sm font-bold text-stone-900">{maskEmail(score.mail)}</div>
                         </td>
                         <td className="py-4">
                           <div className="text-[10px] text-stone-500">
