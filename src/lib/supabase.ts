@@ -8,21 +8,8 @@ if (!supabaseUrl || !supabaseAnonKey) {
   console.warn('Supabase credentials missing. Auth and Hi-Scores will be disabled. Ensure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are set.');
 }
 
-// Table Schema for 'hiscores':
-// create table hiscores (
-//   id uuid default gen_random_uuid() primary key,
-//   fecha_hora timestamptz default now(),
-//   ip inet,
-//   mail text not null,
-//   user_id uuid references auth.users(id),
-//   nivel int4,
-//   puntos int4
-// );
-// 
-// RLS Policies:
-// alter table hiscores enable row level security;
-// create policy "Allow anonymous inserts" on hiscores for insert with check (true);
-// create policy "Allow everyone to read" on hiscores for select using (true);
+// Esquema, RLS, trigger y vista pública de 'hiscores': ver supabase/hiscores-security.sql
+// La app solo LEE de la vista 'hiscores_public' (sin email ni IP) e INSERTA en 'hiscores'.
 
 export const supabase = (supabaseUrl && supabaseAnonKey) 
   ? createClient(supabaseUrl, supabaseAnonKey) 

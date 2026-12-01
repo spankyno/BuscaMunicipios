@@ -54,14 +54,6 @@ async function fetchJson(url: string) {
   return res.json();
 }
 
-/** Oculta la parte local del email: "juan.perez@gmail.com" -> "ju***@gmail.com" */
-function maskEmail(value?: string | null) {
-  if (!value) return 'Anónimo';
-  const at = value.indexOf('@');
-  if (at < 0) return 'Anónimo'; // antiguas filas que guardaron la IP en "mail"
-  return `${value.slice(0, Math.min(2, at))}***${value.slice(at)}`;
-}
-
 function normalizeMunicipalities(raw: any): Municipality[] {
   const list: any[] = Array.isArray(raw)
     ? raw
@@ -184,10 +176,11 @@ export default function App() {
   const fetchHiScores = async (level: Difficulty = hiScoreLevel) => {
     if (!supabase) return;
     const { data, error } = await supabase
-      .from('hiscores')
-      .select('fecha_hora, mail, nivel, puntos') // sin IP: no hace falta mostrarla
+      .from('hiscores_public') // vista sin email ni IP (ver supabase/hiscores-security.sql)
+      .select('fecha_hora, jugador, nivel, puntos')
       .eq('nivel', level) // cada nivel tiene su propio ranking
-      .order('puntos', { ascending: true }) // menor distancia media = mejor
+      .order('puntos', { ascending: true }) // "puntos" = distancia media en km: menos km = mejor = arriba
+      .order('fecha_hora', { ascending: true }) // desempate: gana quien lo logró antes
       .limit(50);
     if (!error && data) setHiScoresData(data);
   };
@@ -200,8 +193,8 @@ export default function App() {
     setIsSavingScore(true);
     setSaveError(null);
     try {
-      // No se consulta la IP desde el navegador (servicios de terceros, lento y problema de
-      // privacidad). Si la quieres, añade un valor por defecto en la tabla (ver README).
+      // mail, user_id, fecha_hora e ip los fija el trigger hiscores_fill en el servidor, así que
+      // lo que envíe el cliente en esos campos se ignora (ver supabase/hiscores-security.sql).
       const { error } = await supabase.from('hiscores').insert({
         mail: user?.email || 'Anónimo',
         user_id: user?.id || null,
@@ -684,7 +677,7 @@ export default function App() {
           <div className="flex flex-wrap gap-x-4 gap-y-1 items-center lowercase tracking-normal font-medium">
             <span className="flex items-center gap-1">
               <span className="uppercase text-[9px] font-black opacity-50">Contacto:</span>
-              <a href="mailto:blog.cottage627@passinbox.com" className="hover:text-stone-600 transition-colors">blog.cottage627@passinbox.com</a>
+              <a href="https://aitorsanchez.pages.dev/contacto/" target="_blank" rel="noopener noreferrer" className="hover:text-stone-600 transition-colors">aitorsanchez.pages.dev/contacto</a>
             </span>
             <span className="flex items-center gap-1">
               <span className="uppercase text-[9px] font-black opacity-50">Blog:</span>
@@ -782,7 +775,7 @@ export default function App() {
                       <tr key={i} className="hover:bg-stone-50 transition-colors">
                         <td className="py-4 pl-4 font-black text-stone-300">#{i + 1}</td>
                         <td className="py-4">
-                          <div className="text-sm font-bold text-stone-900">{maskEmail(score.mail)}</div>
+                          <div className="text-sm font-bold text-stone-900">{score.jugador || 'Anónimo'}</div>
                         </td>
                         <td className="py-4">
                           <div className="text-[10px] text-stone-500">

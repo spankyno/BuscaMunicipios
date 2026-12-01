@@ -19,12 +19,16 @@ npm run dev
 
 En Vercel, añádelas en *Settings → Environment Variables* y vuelve a desplegar (se inyectan en la compilación).
 
-## Privacidad del ranking
+## Base de datos (Supabase)
 
-La app ya no pide la IP desde el navegador ni la muestra. Si quieres guardarla, hazlo en servidor:
+Ejecuta `supabase/hiscores-security.sql` en el editor SQL. Hace tres cosas:
 
-```sql
-alter table hiscores alter column ip set default inet_client_addr();
-```
+- Un trigger fija en el servidor `user_id`, `mail`, `fecha_hora` e `ip` (la IP real del jugador; el cliente no puede falsearlos).
+- Restricciones de rango sobre `nivel` y `puntos`.
+- Cierra la lectura directa de `hiscores` y publica la vista `hiscores_public` (sin email ni IP), que es la que lee la app.
 
-Y restringe la lectura pública a las columnas necesarias (ver el esquema comentado en `src/lib/supabase.ts`).
+`puntos` es la distancia media en km: el ranking pone arriba la menor.
+
+## Cabeceras de seguridad
+
+`vercel.json` añade cabeceras básicas y una CSP en modo *Report-Only*. Tras desplegar, abre el sitio con la consola del navegador abierta; si no aparecen avisos `[Report Only]`, cambia la clave `Content-Security-Policy-Report-Only` por `Content-Security-Policy` para activarla.
