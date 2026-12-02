@@ -6,6 +6,9 @@ on:
     - cron: "0 0 */2 * *"
   workflow_dispatch:
 
+# El job solo hace un curl con un secreto propio y no usa GITHUB_TOKEN: sin permisos.
+permissions: {}
+
 jobs:
   keep-alive:
     runs-on: ubuntu-latest
