@@ -62,6 +62,12 @@ from public.hiscores;
 
 grant select on public.hiscores_public to anon, authenticated;
 
--- 5) (Opcional, recomendado por RGPD) conservar la IP solo 90 días
--- update public.hiscores set ip = null
---  where ip is not null and fecha_hora < now() - interval '90 days';
+-- 5) Conservar la IP solo 90 días (la política de privacidad lo promete).
+--    Prueba manual:
+--      update public.hiscores set ip = null
+--       where ip is not null and fecha_hora < now() - interval '90 days';
+--    Automático: activa la extensión pg_cron (Dashboard > Database > Extensions) y ejecuta:
+-- select cron.schedule(
+--   'hiscores-purga-ip', '0 3 * * *',
+--   $$ update public.hiscores set ip = null
+--      where ip is not null and fecha_hora < now() - interval '90 days' $$);

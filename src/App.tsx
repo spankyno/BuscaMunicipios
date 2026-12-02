@@ -8,6 +8,7 @@ import Cookies from 'js-cookie';
 import { supabase } from './lib/supabase';
 import { FALLBACK_PROVINCES, FALLBACK_MUNICIPALITIES } from './data/fallbackData';
 import { TILE_CONFIG } from './lib/tiles';
+import { Link } from './lib/router';
 
 // Fix Leaflet default icon issue
 // @ts-ignore
@@ -675,6 +676,8 @@ export default function App() {
         <div className="flex flex-col md:flex-row items-center justify-between pt-1 border-t border-stone-50 gap-2">
           <span className="opacity-80">Aitor Sánchez Gutiérrez © 2026 - Reservados todos los derechos</span>
           <div className="flex flex-wrap gap-x-4 gap-y-1 items-center lowercase tracking-normal font-medium">
+            <Link to="/acerca-de" className="font-bold hover:text-stone-600 transition-colors">Acerca de</Link>
+            <Link to="/privacidad" className="font-bold hover:text-stone-600 transition-colors">Privacidad</Link>
             <span className="flex items-center gap-1">
               <span className="uppercase text-[9px] font-black opacity-50">Contacto:</span>
               <a href="https://aitorsanchez.pages.dev/contacto/" target="_blank" rel="noopener noreferrer" className="hover:text-stone-600 transition-colors">aitorsanchez.pages.dev/contacto</a>
@@ -706,7 +709,7 @@ export default function App() {
               </div>
               <div>
                 <h3 className="font-bold text-sm">Privacidad y Cookies</h3>
-                <p className="text-xs text-stone-400">Utilizamos cookies para mejorar tu experiencia y gestionar los límites de juego.</p>
+                <p className="text-xs text-stone-400">Usamos cookies técnicas para recordar tu elección y gestionar los límites de juego. <Link to="/privacidad" className="underline hover:text-white">Más información</Link></p>
               </div>
             </div>
             <button 
@@ -864,6 +867,12 @@ export default function App() {
                 >
                   {authLoading ? 'Cargando...' : (authMode === 'login' ? 'ENTRAR' : 'REGISTRARSE')}
                 </button>
+                {authMode === 'signup' && (
+                  <p className="text-[11px] text-stone-400 text-center leading-relaxed">
+                    Al registrarte confirmas que has leído la{' '}
+                    <Link to="/privacidad" onClick={() => setShowAuthModal(false)} className="underline hover:text-stone-700">Política de Privacidad</Link>.
+                  </p>
+                )}
               </form>
 
               <div className="mt-8 pt-8 border-t border-stone-100 text-center">

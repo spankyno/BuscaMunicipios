@@ -10,29 +10,3 @@ body {
   @apply bg-stone-50 text-stone-900 font-sans antialiased;
   overflow: hidden;
 }
-
-.map-container {
-  height: calc(100vh - 80px);
-}
-
-.province {
-  @apply fill-stone-200 stroke-stone-400 stroke-[0.5px] transition-colors duration-200;
-}
-
-.province:hover {
-  @apply fill-stone-300;
-}
-
-.municipality-dot {
-  @apply fill-emerald-500 stroke-white stroke-[1px];
-}
-
-.click-dot {
-  @apply fill-orange-500 stroke-white stroke-[1px];
-}
-
-.distance-line {
-  @apply stroke-orange-400 stroke-[2px];
-  stroke-dasharray: 4 4;
-  stroke-linecap: round;
-}

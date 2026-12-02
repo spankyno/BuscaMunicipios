@@ -29,6 +29,10 @@ Ejecuta `supabase/hiscores-security.sql` en el editor SQL. Hace tres cosas:
 
 `puntos` es la distancia media en km: el ranking pone arriba la menor.
 
+## Páginas
+
+- `/` juego · `/acerca-de` funcionamiento, características y stack. El enrutado es mínimo (`src/lib/router.tsx`) y `vercel.json` reescribe cualquier ruta a `index.html`.
+
 ## Cabeceras de seguridad
 
-`vercel.json` añade cabeceras básicas y una CSP en modo *Report-Only*. Tras desplegar, abre el sitio con la consola del navegador abierta; si no aparecen avisos `[Report Only]`, cambia la clave `Content-Security-Policy-Report-Only` por `Content-Security-Policy` para activarla.
+`vercel.json` añade cabeceras básicas y una `Content-Security-Policy` activa. Si añades un servicio externo (otro tracker, fuentes, tiles...), hay que incluir su dominio en la CSP o el navegador lo bloqueará: la consola mostrará `Refused to ...`.
