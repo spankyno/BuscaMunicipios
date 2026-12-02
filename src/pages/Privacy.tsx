@@ -98,14 +98,14 @@ export default function Privacy() {
             </Group>
             <Group title="Al guardar una puntuación">
               <ul className="text-sm">
-                <li>Nivel jugado, puntuación (distancia media en km) y fecha y hora.</li>
+                <li>Nivel jugado, puntuación (puntos y distancia media en km) y fecha y hora.</li>
                 <li>Tu identificador de usuario y tu correo electrónico, si has iniciado sesión.</li>
-                <li>Tu dirección IP, que se almacena en el servidor para prevenir abusos y falsificaciones del ranking. No se muestra públicamente.</li>
+                <li>Tu dirección IP, que se almacena en el servidor para prevenir abusos, evitar falsificaciones del ranking y aplicar el límite de partidas diarias a usuarios sin cuenta. No se muestra públicamente.</li>
               </ul>
             </Group>
             <Group title="Lo que es público en el ranking">
               <p className="text-sm">
-                Nivel, puntuación, fecha y un seudónimo formado por las dos primeras letras de tu correo seguidas
+                Nivel, puntos, distancia media, fecha y un seudónimo formado por las dos primeras letras de tu correo seguidas
                 de asteriscos (por ejemplo, <code className="text-xs bg-stone-200/60 px-1 rounded">ju***</code>), o «Anónimo» si jugaste sin cuenta.
                 Tu correo completo y tu IP nunca se publican.
               </p>
@@ -125,7 +125,7 @@ export default function Privacy() {
             <ul>
               <li>Elaborar estadísticas de uso del sitio web (número de visitas, páginas más vistas, navegadores, sistemas operativos y países de origen).</li>
               <li>Gestionar tu cuenta y mostrar tus puntuaciones en el ranking.</li>
-              <li>Aplicar el límite de partidas diarias a los usuarios sin cuenta.</li>
+              <li>Aplicar el límite de partidas diarias a los usuarios sin cuenta (se cuenta por dirección IP).</li>
               <li>Detectar y prevenir abusos, usos indebidos y manipulaciones del ranking.</li>
               <li>Mejorar el funcionamiento y la experiencia del sitio.</li>
             </ul>
@@ -198,7 +198,7 @@ export default function Privacy() {
           </Section>
 
           <Section n={9} title="Cookies y almacenamiento local">
-            <p>Este sitio utiliza únicamente almacenamiento técnico propio, necesario para su funcionamiento:</p>
+            <p>Este sitio utiliza únicamente almacenamiento técnico propio, necesario para su funcionamiento. El límite de partidas diarias no usa cookies: lo aplica el servidor según la IP.</p>
             <div className="overflow-x-auto rounded-2xl border border-stone-200">
               <table className="w-full text-sm text-left">
                 <thead className="bg-stone-50 text-stone-500 text-xs uppercase tracking-wider">
@@ -213,11 +213,6 @@ export default function Privacy() {
                     <td className="px-4 py-3 font-mono text-xs">cookie_consent</td>
                     <td className="px-4 py-3">Recuerda que has visto el aviso de cookies.</td>
                     <td className="px-4 py-3 whitespace-nowrap">365 días</td>
-                  </tr>
-                  <tr>
-                    <td className="px-4 py-3 font-mono text-xs">games_AAAA-MM-DD</td>
-                    <td className="px-4 py-3">Cuenta las partidas del día para aplicar el límite a usuarios sin cuenta.</td>
-                    <td className="px-4 py-3 whitespace-nowrap">1 día</td>
                   </tr>
                   <tr>
                     <td className="px-4 py-3 font-mono text-xs">sb-…-auth-token</td>

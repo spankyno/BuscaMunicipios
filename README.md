@@ -21,13 +21,12 @@ En Vercel, añádelas en *Settings → Environment Variables* y vuelve a despleg
 
 ## Base de datos (Supabase)
 
-Ejecuta `supabase/hiscores-security.sql` en el editor SQL. Hace tres cosas:
+Ejecuta `supabase/hiscores-security.sql` en el editor SQL **antes de desplegar** el cliente (es idempotente). Hace esto:
 
-- Un trigger fija en el servidor `user_id`, `mail`, `fecha_hora` e `ip` (la IP real del jugador; el cliente no puede falsearlos).
-- Restricciones de rango sobre `nivel` y `puntos`.
-- Cierra la lectura directa de `hiscores` y publica la vista `hiscores_public` (sin email ni IP), que es la que lee la app.
-
-`puntos` es la distancia media en km: el ranking pone arriba la menor.
+- **Puntos:** cada ronda vale `round(1000·e^(−km/150))` y la partida suma 5 rondas (máx. 5000). Más puntos = mejor; el ranking va de mayor a menor. Las filas antiguas (distancia media en km) se convierten automáticamente y se conserva el km en `distancia_media_km`.
+- **Límite por IP:** los usuarios sin cuenta pueden guardar 5 partidas por día (UTC) y por IP (IPv6 por /64); los registrados, 100 como tope anti-spam. Lo aplica la función `submit_hiscore`, que es la única vía de escritura (el INSERT directo queda revocado). `partidas_restantes()` informa del cupo.
+- Un trigger fija en el servidor `user_id`, `mail`, `fecha_hora` e `ip`.
+- Restricciones de rango y cierre de la lectura directa de `hiscores`; la app lee la vista `hiscores_public` (sin email ni IP).
 
 ## Páginas
 

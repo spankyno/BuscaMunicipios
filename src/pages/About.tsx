@@ -11,15 +11,15 @@ const STEPS = [
   { icon: Layers, title: 'Elige un nivel', text: 'Del nivel 1 (solo localidades grandes) al 5 (todas). Cuanto más bajo el umbral de población, más difícil.' },
   { icon: Target, title: 'Localiza el municipio', text: 'Aparece el nombre de una localidad de España y tienes que señalar dónde está sobre un mapa sin etiquetas.' },
   { icon: Ruler, title: 'Mide el error', text: 'Al hacer clic se calcula la distancia en kilómetros entre tu respuesta y el punto real, y se dibuja la línea.' },
-  { icon: Trophy, title: 'Compite', text: 'Tras 5 rondas obtienes tu distancia media. Cuanto menor, mejor: entra en el ranking de tu nivel.' },
+  { icon: Trophy, title: 'Compite', text: 'Cada ronda reparte hasta 1.000 puntos según lo cerca que estés. Tras 5 rondas, tu total (máx. 5.000) entra en el ranking de tu nivel.' },
 ];
 
 const FEATURES = [
   { icon: EyeOff, title: 'Mapa sin pistas', text: 'La capa base no muestra nombres de lugares, así que solo cuenta lo que sabes.' },
   { icon: Gauge, title: 'Cinco niveles', text: 'Umbrales de población desde 20.000 hasta todas las localidades disponibles.' },
   { icon: MousePointerClick, title: 'Mapa interactivo', text: 'Arrastra para moverte y usa el zoom para afinar tu respuesta.' },
-  { icon: Trophy, title: 'Ranking por nivel', text: 'Un Top 50 independiente para cada nivel, ordenado por distancia media.' },
-  { icon: UserCheck, title: 'Con o sin cuenta', text: 'Puedes jugar sin registrarte hasta 5 partidas al día; con cuenta no hay límite.' },
+  { icon: Trophy, title: 'Ranking por nivel', text: 'Un Top 50 independiente para cada nivel, con los puntos más altos arriba. Al puntuar, tu fila aparece resaltada.' },
+  { icon: UserCheck, title: 'Con o sin cuenta', text: 'Sin registrarte puedes guardar hasta 5 partidas al día; con cuenta no hay límite.' },
   { icon: MapIcon, title: 'Datos ligeros', text: 'Los límites provinciales se han simplificado para que el juego cargue rápido, también en móvil.' },
 ];
 
@@ -173,15 +173,23 @@ export default function About() {
 
         {/* Puntuación */}
         <section className="mt-16">
-          <SectionTitle kicker="Puntuación" title="Cómo se calcula la distancia" />
+          <SectionTitle kicker="Puntuación" title="Cómo se puntúa" />
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="bg-white rounded-3xl border border-stone-200 p-6 shadow-sm">
               <p className="text-stone-600 leading-relaxed">
                 La distancia entre tu clic y la localidad real se calcula con la fórmula de Haversine, que
-                tiene en cuenta la curvatura de la Tierra. Tu resultado final es la <strong>media de las
-                cinco rondas</strong> en kilómetros, redondeada: cuanto menor, mejor posición en el ranking.
+                tiene en cuenta la curvatura de la Tierra. Cada ronda vale hasta <strong>1.000 puntos</strong> y
+                decrecen de forma exponencial con la distancia. Tu puntuación final es la <strong>suma de las
+                cinco rondas</strong> (máximo 5.000): cuantos más puntos, mejor posición.
               </p>
-              <p className="text-stone-600 leading-relaxed mt-3">
+              <div className="mt-4 flex flex-wrap gap-2 text-xs font-bold">
+                {[['0 km', 1000], ['50 km', 717], ['100 km', 513], ['300 km', 135], ['500 km', 36]].map(([km, pts]) => (
+                  <span key={km} className="px-3 py-1.5 bg-stone-100 rounded-xl text-stone-600">
+                    {km} <span className="text-emerald-600">→ {pts} pts</span>
+                  </span>
+                ))}
+              </div>
+              <p className="text-stone-600 leading-relaxed mt-4">
                 En caso de empate gana quien lo consiguió antes.
               </p>
             </div>
@@ -189,7 +197,8 @@ export default function About() {
               <div className="text-stone-500">// R = 6371 km</div>
               <div>a = sin²(Δφ/2) + cos φ₁ · cos φ₂ · sin²(Δλ/2)</div>
               <div>d = 2R · atan2(√a, √(1 − a))</div>
-              <div className="mt-2">puntos = round( (d₁ + d₂ + d₃ + d₄ + d₅) / 5 )</div>
+              <div className="mt-2">puntos_ronda = round( 1000 · e^(−d / 150) )</div>
+              <div>total = Σ puntos_ronda   // 5 rondas, máx. 5000</div>
             </div>
           </div>
         </section>

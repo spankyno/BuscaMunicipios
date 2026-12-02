@@ -9,6 +9,7 @@ import { supabase } from './lib/supabase';
 import { FALLBACK_PROVINCES, FALLBACK_MUNICIPALITIES } from './data/fallbackData';
 import { TILE_CONFIG } from './lib/tiles';
 import { Link } from './lib/router';
+import { averageKm, roundPoints, totalPoints } from './lib/scoring';
 
 // Fix Leaflet default icon issue
 // @ts-ignore
@@ -47,6 +48,16 @@ const CONFIG = {
 };
 
 const MAX_ROUNDS = 5;
+const DAILY_LIMIT = 5; // debe coincidir con hiscores_limite_anonimo() en supabase/hiscores-security.sql
+
+interface MyEntry {
+  id: number | string;
+  posicion: number;
+  nivel: Difficulty;
+  puntos: number;
+  km: number;
+  fecha: string;
+}
 const NEXT_ROUND_DELAY_MS = 1500;
 
 async function fetchJson(url: string) {
@@ -124,7 +135,9 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [user, setUser] = useState<any>(null);
-  const [gamesToday, setGamesToday] = useState(0);
+  // Partidas anónimas que quedan hoy según el servidor (por IP). null = sin límite o desconocido.
+  const [remaining, setRemaining] = useState<number | null>(null);
+  const [myEntry, setMyEntry] = useState<MyEntry | null>(null);
   const [showCookieConsent, setShowCookieConsent] = useState(false);
   const [showHiScores, setShowHiScores] = useState(false);
   const [hiScoresData, setHiScoresData] = useState<any[]>([]);
@@ -157,62 +170,82 @@ export default function App() {
 
     if (!Cookies.get('cookie_consent')) setShowCookieConsent(true);
 
-    const today = new Date().toISOString().split('T')[0];
-    setGamesToday(parseInt(Cookies.get(`games_${today}`) || '0', 10));
-
     return () => {
       sub?.unsubscribe();
       if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, []);
 
-  const incrementGameCount = () => {
-    const today = new Date().toISOString().split('T')[0];
-    const newCount = gamesToday + 1;
-    setGamesToday(newCount);
-    Cookies.set(`games_${today}`, newCount.toString(), { expires: 1 });
-  };
+  // Partidas anónimas restantes hoy: las cuenta el servidor por IP (no se puede borrar como una cookie).
+  const fetchRemaining = useCallback(async () => {
+    if (!supabase) return;
+    const { data, error } = await supabase.rpc('partidas_restantes');
+    if (!error) setRemaining(typeof data === 'number' ? data : null);
+  }, []);
+
+  useEffect(() => {
+    fetchRemaining();
+  }, [fetchRemaining, user?.id]);
 
   // ---------- Hi-scores ----------
   const fetchHiScores = async (level: Difficulty = hiScoreLevel) => {
     if (!supabase) return;
     const { data, error } = await supabase
       .from('hiscores_public') // vista sin email ni IP (ver supabase/hiscores-security.sql)
-      .select('fecha_hora, jugador, nivel, puntos')
+      .select('id, fecha_hora, jugador, nivel, puntos, distancia_media_km')
       .eq('nivel', level) // cada nivel tiene su propio ranking
-      .order('puntos', { ascending: true }) // "puntos" = distancia media en km: menos km = mejor = arriba
+      .order('puntos', { ascending: false }) // más puntos = mejor = arriba
       .order('fecha_hora', { ascending: true }) // desempate: gana quien lo logró antes
       .limit(50);
     if (!error && data) setHiScoresData(data);
   };
 
-  const saveHiScore = async (averageDistance: number) => {
+  const saveHiScore = async (distances: number[]) => {
     if (!supabase) {
       setSaveError('Supabase no configurado. Las puntuaciones no se guardarán.');
       return;
     }
     setIsSavingScore(true);
     setSaveError(null);
+    const puntos = totalPoints(distances);
+    const km = Math.round(averageKm(distances));
     try {
-      // mail, user_id, fecha_hora e ip los fija el trigger hiscores_fill en el servidor, así que
-      // lo que envíe el cliente en esos campos se ignora (ver supabase/hiscores-security.sql).
-      const { error } = await supabase.from('hiscores').insert({
-        mail: user?.email || 'Anónimo',
-        user_id: user?.id || null,
-        nivel: difficulty,
-        puntos: Math.round(averageDistance),
-      });
+      // Única vía de escritura: la función del servidor valida rangos, aplica el límite diario por IP,
+      // fija identidad/IP/fecha y devuelve la posición (ver supabase/hiscores-security.sql).
+      const { data, error } = await supabase.rpc('submit_hiscore', { p_nivel: difficulty, p_puntos: puntos, p_km: km });
       if (error) {
-        setSaveError(`Error al guardar: ${error.message}`);
-      } else {
-        fetchHiScores(difficulty);
+        if (error.message?.includes('limite_diario')) {
+          setRemaining(0);
+          setSaveError(`Has alcanzado el límite de ${DAILY_LIMIT} partidas diarias sin cuenta. Regístrate para guardar más.`);
+        } else if (error.message?.includes('limite_usuario')) {
+          setSaveError('Has alcanzado el máximo de puntuaciones de hoy. Vuelve mañana.');
+        } else {
+          setSaveError(`Error al guardar: ${error.message}`);
+        }
+        return;
       }
+      const res = data as { id: number | string; posicion: number; restantes: number | null };
+      setRemaining(res.restantes ?? null);
+      setMyEntry({ id: res.id, posicion: res.posicion, nivel: difficulty, puntos, km, fecha: new Date().toISOString() });
+      // Mostrar el ranking del nivel con la fila del jugador seleccionada
+      setHiScoreLevel(difficulty);
+      await fetchHiScores(difficulty);
+      setShowHiScores(true);
     } catch (err: any) {
       setSaveError(`Error inesperado: ${err.message || 'Desconocido'}`);
     } finally {
       setIsSavingScore(false);
     }
   };
+
+  // Al abrir el ranking tras puntuar, desplaza la tabla hasta la fila del jugador.
+  useEffect(() => {
+    if (!showHiScores || !myEntry) return;
+    const id = requestAnimationFrame(() =>
+      document.getElementById('mi-puntuacion')?.scrollIntoView({ block: 'center', behavior: 'smooth' }),
+    );
+    return () => cancelAnimationFrame(id);
+  }, [showHiScores, hiScoresData, myEntry]);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,20 +367,20 @@ export default function App() {
         nextRound();
       } else {
         setGameStatus('finished');
-        saveHiScore(newResults.reduce((a, b) => a + b, 0) / newResults.length);
+        saveHiScore(newResults);
       }
     }, NEXT_ROUND_DELAY_MS);
   };
 
   const startGame = () => {
-    if (!user && gamesToday >= 5) {
+    if (!user && remaining !== null && remaining <= 0) {
       setShowAuthModal(true);
-      setAuthError('Has alcanzado el límite de 5 partidas diarias. Regístrate para seguir jugando.');
+      setAuthError(`Has alcanzado el límite de ${DAILY_LIMIT} partidas diarias. Regístrate para seguir jugando.`);
       return;
     }
     clearTimer();
     usedRef.current = new Set();
-    incrementGameCount();
+    setMyEntry(null);
     setSaveError(null);
     setGameStatus('playing');
     setCurrentRound(0);
@@ -520,15 +553,19 @@ export default function App() {
               <thead>
                 <tr className="text-[10px] font-bold text-stone-400 uppercase tracking-widest border-b border-stone-100">
                   <th className="pb-2 pl-2">Ronda</th>
-                  <th className="pb-2 pr-2 text-right">Distancia</th>
+                  <th className="pb-2 text-right">Distancia</th>
+                  <th className="pb-2 pr-2 text-right">Puntos</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-50">
                 {[...Array(MAX_ROUNDS)].map((_, i) => (
                   <tr key={i} className={`text-sm ${currentRound === i && gameStatus === 'playing' ? 'bg-emerald-50/50' : ''}`}>
-                    <td className="py-3 pl-2 font-medium text-stone-600">Pregunta {i + 1}</td>
-                    <td className="py-3 pr-2 text-right font-bold text-stone-900">
+                    <td className="py-3 pl-2 font-medium text-stone-600">#{i + 1}</td>
+                    <td className="py-3 text-right text-stone-600">
                       {roundResults[i] !== undefined ? `${roundResults[i].toFixed(1)} km` : '-'}
+                    </td>
+                    <td className="py-3 pr-2 text-right font-bold text-stone-900">
+                      {roundResults[i] !== undefined ? roundPoints(roundResults[i]) : '-'}
                     </td>
                   </tr>
                 ))}
@@ -538,12 +575,13 @@ export default function App() {
 
           {gameStatus === 'finished' && (
             <div className="p-6 bg-stone-900 text-white">
-              <p className="text-[10px] font-bold uppercase tracking-widest text-stone-400 mb-1">Media Final</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-stone-400 mb-1">Puntuación final</p>
               <p className="text-3xl font-black">
-                {(roundResults.reduce((a, b) => a + b, 0) / roundResults.length).toFixed(1)}
-                <span className="text-sm font-bold text-stone-400 ml-1">km</span>
+                {totalPoints(roundResults).toLocaleString('es-ES')}
+                <span className="text-sm font-bold text-stone-400 ml-1">pts</span>
               </p>
-              
+              <p className="text-xs text-stone-400 mt-1">Distancia media: {averageKm(roundResults).toFixed(1)} km</p>
+
               <div className="mt-4 py-2 px-3 bg-stone-800 rounded-lg text-[10px]">
                 {isSavingScore ? (
                   <div className="flex items-center gap-2 text-stone-400">
@@ -557,14 +595,22 @@ export default function App() {
                 ) : (
                   <div className="text-emerald-400 font-bold flex items-center gap-2">
                     <ShieldCheck className="w-3 h-3" />
-                    Puntuación guardada
+                    {myEntry ? `Guardada · puesto #${myEntry.posicion} en ${DIFFICULTY_CONFIG[myEntry.nivel].label}` : 'Puntuación guardada'}
                   </div>
                 )}
               </div>
 
+              {myEntry && (
+                <button
+                  onClick={() => { setHiScoreLevel(myEntry.nivel); fetchHiScores(myEntry.nivel); setShowHiScores(true); }}
+                  className="mt-3 w-full bg-white/10 hover:bg-white/20 text-white font-bold py-2 rounded-xl transition-colors text-sm"
+                >
+                  Ver ranking
+                </button>
+              )}
               <button 
                 onClick={startGame}
-                className="mt-4 w-full bg-emerald-500 hover:bg-emerald-400 text-white font-bold py-2 rounded-xl transition-colors text-sm"
+                className="mt-3 w-full bg-emerald-500 hover:bg-emerald-400 text-white font-bold py-2 rounded-xl transition-colors text-sm"
               >
                 Jugar de nuevo
               </button>
@@ -643,7 +689,7 @@ export default function App() {
                 <h2 className="text-3xl font-black text-stone-900 mb-2 tracking-tight">¿Cuánto conoces España?</h2>
                 <p className="text-stone-500 mb-8 text-sm leading-relaxed">
                   Adivina la ubicación de 5 municipios. <br/>
-                  Cuanto más cerca, mejor nota.
+                  Cuanto más cerca, más puntos.
                 </p>
                 <button 
                   onClick={startGame}
@@ -665,7 +711,11 @@ export default function App() {
           <div className="flex gap-4">
             <span>Provincias: {provinces.length}</span>
             <span>Municipios: {municipalities.length}</span>
-            {!user && <span className="text-amber-500">Partidas hoy: {gamesToday}/5</span>}
+            {!user && remaining !== null && (
+              <span className="text-amber-500">
+                {remaining > 0 ? `Partidas hoy: ${DAILY_LIMIT - remaining}/${DAILY_LIMIT}` : `Límite diario alcanzado (${DAILY_LIMIT}/${DAILY_LIMIT}): regístrate para seguir`}
+              </span>
+            )}
             {usingFallback && <span className="text-rose-500">Datos de emergencia (no se pudieron cargar los GeoJSON)</span>}
           </div>
           <div className="flex gap-4 items-center">
@@ -709,7 +759,7 @@ export default function App() {
               </div>
               <div>
                 <h3 className="font-bold text-sm">Privacidad y Cookies</h3>
-                <p className="text-xs text-stone-400">Usamos cookies técnicas para recordar tu elección y gestionar los límites de juego. <Link to="/privacidad" className="underline hover:text-white">Más información</Link></p>
+                <p className="text-xs text-stone-400">Usamos una cookie técnica para recordar tu elección. <Link to="/privacidad" className="underline hover:text-white">Más información</Link></p>
               </div>
             </div>
             <button 
@@ -742,7 +792,7 @@ export default function App() {
                   </div>
                   <div>
                     <h2 className="text-2xl font-black text-stone-900 tracking-tight">Mejores Puntuaciones</h2>
-                    <p className="text-xs text-stone-500 font-bold uppercase tracking-widest">Top 50 · {DIFFICULTY_CONFIG[hiScoreLevel].label} · menor distancia media</p>
+                    <p className="text-xs text-stone-500 font-bold uppercase tracking-widest">Top 50 · {DIFFICULTY_CONFIG[hiScoreLevel].label} · más puntos arriba</p>
                   </div>
                 </div>
                 <button onClick={() => setShowHiScores(false)} className="p-2 hover:bg-stone-200 rounded-full transition-colors">
@@ -770,30 +820,65 @@ export default function App() {
                       <th className="pb-4">Usuario</th>
                       <th className="pb-4">Fecha</th>
                       <th className="pb-4">Nivel</th>
-                      <th className="pb-4 text-right pr-4">Puntos (km)</th>
+                      <th className="pb-4 text-right pr-4">Puntos</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-50">
-                    {hiScoresData.map((score, i) => (
-                      <tr key={i} className="hover:bg-stone-50 transition-colors">
-                        <td className="py-4 pl-4 font-black text-stone-300">#{i + 1}</td>
-                        <td className="py-4">
-                          <div className="text-sm font-bold text-stone-900">{score.jugador || 'Anónimo'}</div>
-                        </td>
-                        <td className="py-4">
-                          <div className="text-[10px] text-stone-500">
-                            {score.fecha_hora ? new Date(score.fecha_hora).toLocaleDateString() : '-'}
-                          </div>
-                          <div className="text-[9px] text-stone-400">
-                            {score.fecha_hora ? new Date(score.fecha_hora).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
-                          </div>
-                        </td>
-                        <td className="py-4">
-                          <span className="px-2 py-1 bg-stone-100 rounded text-[10px] font-bold text-stone-600">Nivel {score.nivel}</span>
-                        </td>
-                        <td className="py-4 text-right pr-4 font-black text-emerald-600">{score.puntos}</td>
-                      </tr>
-                    ))}
+                    {hiScoresData.map((score, i) => {
+                      const mine = myEntry !== null && String(score.id) === String(myEntry.id);
+                      return (
+                        <tr
+                          key={score.id ?? i}
+                          id={mine ? 'mi-puntuacion' : undefined}
+                          aria-current={mine ? 'true' : undefined}
+                          className={mine ? 'bg-emerald-50 ring-2 ring-inset ring-emerald-400' : 'hover:bg-stone-50 transition-colors'}
+                        >
+                          <td className={`py-4 pl-4 font-black ${mine ? 'text-emerald-600' : 'text-stone-300'}`}>#{i + 1}</td>
+                          <td className="py-4">
+                            <div className="text-sm font-bold text-stone-900 flex items-center gap-2">
+                              {score.jugador || 'Anónimo'}
+                              {mine && <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-white text-[9px] font-black uppercase tracking-wider">Tú</span>}
+                            </div>
+                          </td>
+                          <td className="py-4">
+                            <div className="text-[10px] text-stone-500">
+                              {score.fecha_hora ? new Date(score.fecha_hora).toLocaleDateString() : '-'}
+                            </div>
+                            <div className="text-[9px] text-stone-400">
+                              {score.fecha_hora ? new Date(score.fecha_hora).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                            </div>
+                          </td>
+                          <td className="py-4">
+                            <span className="px-2 py-1 bg-stone-100 rounded text-[10px] font-bold text-stone-600">Nivel {score.nivel}</span>
+                          </td>
+                          <td className="py-4 text-right pr-4">
+                            <div className="font-black text-emerald-600">{Number(score.puntos).toLocaleString('es-ES')}</div>
+                            {score.distancia_media_km != null && <div className="text-[9px] text-stone-400">~{score.distancia_media_km} km</div>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {/* Si tu puntuación no entra en el Top 50, se añade debajo con su posición real */}
+                    {myEntry && myEntry.nivel === hiScoreLevel && !hiScoresData.some((x) => String(x.id) === String(myEntry.id)) && (
+                      <>
+                        <tr><td colSpan={5} className="py-2 text-center text-stone-300 tracking-widest">···</td></tr>
+                        <tr id="mi-puntuacion" aria-current="true" className="bg-emerald-50 ring-2 ring-inset ring-emerald-400">
+                          <td className="py-4 pl-4 font-black text-emerald-600">#{myEntry.posicion}</td>
+                          <td className="py-4">
+                            <div className="text-sm font-bold text-stone-900 flex items-center gap-2">
+                              {user?.email ? `${user.email.slice(0, 2)}***` : 'Anónimo'}
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-white text-[9px] font-black uppercase tracking-wider">Tú</span>
+                            </div>
+                          </td>
+                          <td className="py-4 text-[10px] text-stone-500">{new Date(myEntry.fecha).toLocaleDateString()}</td>
+                          <td className="py-4"><span className="px-2 py-1 bg-stone-100 rounded text-[10px] font-bold text-stone-600">Nivel {myEntry.nivel}</span></td>
+                          <td className="py-4 text-right pr-4">
+                            <div className="font-black text-emerald-600">{myEntry.puntos.toLocaleString('es-ES')}</div>
+                            <div className="text-[9px] text-stone-400">~{myEntry.km} km</div>
+                          </td>
+                        </tr>
+                      </>
+                    )}
                     {hiScoresData.length === 0 && (
                       <tr>
                         <td colSpan={5} className="py-12 text-center text-stone-400 italic">No hay puntuaciones registradas todavía.</td>
