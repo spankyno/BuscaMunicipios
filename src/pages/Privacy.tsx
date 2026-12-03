@@ -148,7 +148,7 @@ export default function Privacy() {
           <Section n={5} title="Conservación de los datos">
             <ul>
               <li><strong>Datos de visitas (analítica):</strong> el tiempo necesario para cumplir las finalidades descritas y, como máximo, <strong>24 meses</strong> desde la última actividad registrada. Después se eliminan o se anonimizan de forma irreversible.</li>
-              <li><strong>Dirección IP asociada a puntuaciones:</strong> hasta <strong>90 días</strong>; transcurrido ese plazo se elimina y la puntuación se conserva sin IP.</li>
+              <li><strong>Dirección IP asociada a puntuaciones:</strong> <strong>dos años</strong> desde que se guarda la puntuación; transcurrido ese plazo se elimina la IP y la puntuación se conserva sin ella.</li>
               <li><strong>Cuenta:</strong> mientras mantengas la cuenta activa o hasta que solicites su supresión.</li>
               <li><strong>Puntuaciones:</strong> mientras exista el ranking o hasta que solicites su supresión.</li>
             </ul>

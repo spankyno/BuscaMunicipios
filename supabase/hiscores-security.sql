@@ -194,12 +194,12 @@ from public.hiscores;
 
 grant select on public.hiscores_public to anon, authenticated;
 
--- 10) Conservar la IP solo 90 días (la política de privacidad lo promete) -----
+-- 10) Conservar la IP dos años (la política de privacidad lo promete) -----
 --     Activa pg_cron (Dashboard > Database > Extensions) y ejecuta una vez:
 -- select cron.schedule(
 --   'hiscores-purga-ip', '0 3 * * *',
 --   $$ update public.hiscores set ip = null
---      where ip is not null and fecha_hora < now() - interval '90 days' $$);
+--      where ip is not null and fecha_hora < now() - interval '2 years' $$);
 
 -- 11) Refrescar la caché de esquema de la API (por si no se recarga sola)
 notify pgrst, 'reload schema';

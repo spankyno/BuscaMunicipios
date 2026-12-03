@@ -10,6 +10,7 @@ import { FALLBACK_PROVINCES, FALLBACK_MUNICIPALITIES } from './data/fallbackData
 import { TILE_CONFIG } from './lib/tiles';
 import { Link } from './lib/router';
 import { averageKm, roundPoints, totalPoints } from './lib/scoring';
+import { buildPool, nameKey, pickNext, remember } from './lib/selection';
 
 // Fix Leaflet default icon issue
 // @ts-ignore
@@ -152,7 +153,8 @@ export default function App() {
   const [usingFallback, setUsingFallback] = useState(false);
   const [hiScoreLevel, setHiScoreLevel] = useState<Difficulty>(3);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const usedRef = useRef<Set<string>>(new Set());
+  const usedRef = useRef<Set<string>>(new Set()); // preguntadas en la partida en curso
+  const recentRef = useRef<Partial<Record<number, string[]>>>({}); // últimas preguntadas por nivel, entre partidas
 
   // ---------- Sesión, cookies y límite diario ----------
   useEffect(() => {
@@ -325,17 +327,22 @@ export default function App() {
   }, []);
 
   // ---------- Lógica de juego ----------
+  // Localidades elegibles en el nivel actual (sin nombres ambiguos).
+  const pool = useMemo(
+    () => buildPool(municipalities, DIFFICULTY_CONFIG[difficulty].min, MAX_ROUNDS),
+    [municipalities, difficulty],
+  );
+
   const pickMunicipality = useCallback((): Municipality | null => {
-    const { min } = DIFFICULTY_CONFIG[difficulty];
-    let pool = municipalities.filter((m) => m.poblacion >= min);
-    if (pool.length === 0) pool = municipalities;
-    // Evita repetir municipio dentro de la misma partida
-    const fresh = pool.filter((m) => !usedRef.current.has(m.nombre));
-    const list = fresh.length > 0 ? fresh : pool;
-    const pick = list[Math.floor(Math.random() * list.length)] ?? null;
-    if (pick) usedRef.current.add(pick.nombre);
+    const recent = recentRef.current[difficulty] ?? [];
+    const pick = pickNext(pool, usedRef.current, recent);
+    if (pick) {
+      const key = nameKey(pick.nombre);
+      usedRef.current.add(key);
+      recentRef.current[difficulty] = remember(recent, key, pool.length);
+    }
     return pick;
-  }, [municipalities, difficulty]);
+  }, [pool, difficulty]);
 
   const nextRound = useCallback(() => {
     setTargetMunicipality(pickMunicipality());
